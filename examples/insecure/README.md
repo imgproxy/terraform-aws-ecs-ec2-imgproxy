@@ -64,7 +64,7 @@ echo "$(terraform output -raw url)/insecure/rs:fit:300:300/plain/https://picsum.
 
 `spot = true` runs the Auto Scaling Group on EC2 Spot capacity, which is up to 90% cheaper than On-Demand.
 `spot_instance_types` adds instance types to the pool (better availability, fewer interruptions);
-`spot_on_demand_base` and `spot_on_demand_percentage` keep part of the capacity On-Demand. A Spot instance can be
+`spot_on_demand_base` and `spot_on_demand_percentage` keep part of the capacity On-Demand. This example sets `spot_on_demand_base = 1`: with the default 0 every instance is Spot, and a reclaimed instance leaves the service without capacity until the Auto Scaling Group launches a replacement. A Spot instance can be
 reclaimed with a two-minute warning; the module enables ECS Spot draining and imgproxy is stateless, so ECS just
 starts replacement tasks.
 

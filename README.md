@@ -39,6 +39,7 @@ module "imgproxy" {
 
   spot                = true # run the instances on EC2 Spot to save cost
   spot_instance_types = ["c7g.medium", "m6g.medium"]
+  spot_on_demand_base = 1 # keep one On-Demand instance
 }
 ```
 
@@ -116,7 +117,7 @@ Instances and tasks run on ARM64 (Graviton, `c6g.medium`) by default; for images
 
 ### Scaling, monitoring and logs
 
-- `spot = true` runs the Auto Scaling Group on EC2 Spot capacity (up to 90% cheaper); `spot_instance_types` widens the pool and `spot_on_demand_base` / `spot_on_demand_percentage` keep part of it On-Demand. ECS drains instances about to be reclaimed.
+- `spot = true` runs the Auto Scaling Group on EC2 Spot capacity (up to 90% cheaper); `spot_instance_types` widens the pool and `spot_on_demand_base` / `spot_on_demand_percentage` keep part of it On-Demand. ECS drains instances about to be reclaimed. By default every instance is Spot, so set `spot_on_demand_base = 1` to always keep one On-Demand instance.
 - Instances scale between `min_instances` and `max_instances` through the ECS capacity provider (`target_capacity`, `managed_termination_protection`, optional `warm_pool`); keep `task_max_count <= max_instances`, since each instance runs one task by default.
 - Tasks scale between `task_min_count` and `task_max_count` on imgproxy's `WorkersUtilization` metric (out above 80%, in below 50%). Terraform ignores later changes to the task count.
 - `enable_monitoring = true` adds an ADOT sidecar (OTLP on `localhost:4318`) exporting traces to X-Ray and metrics and logs to CloudWatch. It reserves 256Mi of task memory; replace its configuration with `otel_collector_config`.
@@ -149,13 +150,13 @@ Cache keys follow your imgproxy configuration (`Accept` with format detection, c
 | Name | Version |
 | ---- | ------- |
 | terraform | >= 1.15 |
-| aws | ~> 5.0 |
+| aws | >= 5.0 |
 
 ## Providers
 
 | Name | Version |
 | ---- | ------- |
-| aws | ~> 5.0 |
+| aws | >= 5.0 |
 
 ## Modules
 

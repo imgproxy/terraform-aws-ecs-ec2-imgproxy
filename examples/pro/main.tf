@@ -89,6 +89,7 @@ module "imgproxy" {
   # reclaimed instance are simply replaced. Extra instance types improve Spot availability.
   spot                = true
   spot_instance_types = ["c7g.medium", "m6g.medium"]
+  spot_on_demand_base = 1 # always keep one On-Demand instance: a Spot-only service has no capacity when it is reclaimed
 
   vpc_id     = data.aws_vpc.default.id
   subnet_ids = data.aws_subnets.default.ids

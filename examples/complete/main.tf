@@ -153,6 +153,7 @@ module "imgproxy" {
   # reclaimed instance are simply replaced. More instance types improve Spot availability.
   spot                = true
   spot_instance_types = slice(local.instance_types, 1, length(local.instance_types))
+  spot_on_demand_base = 1 # always keep one On-Demand instance: a Spot-only service has no capacity when it is reclaimed
 
   # Scaling
   # The instance must fit the container (cpu, memory) plus the OTEL sidecar.
