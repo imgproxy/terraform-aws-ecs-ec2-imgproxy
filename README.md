@@ -75,7 +75,7 @@ Without a certificate and without `allow_insecure_http = true`, the module refus
 
 ### Permissions
 
-The deployer needs permissions for ECS, EC2 (launch templates, security groups), Auto Scaling, the load balancer, Application Auto Scaling, CloudWatch alarms and log groups, and CloudFront. Two example policies are provided; before using either, replace `123456789012` with your AWS account ID and the `imgproxy` role-name prefix with your `service_name` (the module names its roles `<service_name>-execution-*`, `<service_name>-task-*` and `<service_name>-instance-*`).
+The deployer needs permissions for ECS, EC2 (launch templates, security groups, and `ec2:DescribeInstanceTypes` to check that the task fits the instance type), Auto Scaling, the load balancer, Application Auto Scaling, CloudWatch alarms and log groups, and CloudFront. Two example policies are provided; before using either, replace `123456789012` with your AWS account ID and the `imgproxy` role-name prefix with your `service_name` (the module names its roles `<service_name>-execution-*`, `<service_name>-task-*` and `<service_name>-instance-*`).
 
 - [example-permission-set.json](example-permission-set.json): the module creates the task and instance roles, so the deployer needs IAM access, limited to roles named `imgproxy-*`. Treat this identity as privileged.
 - [example-permission-set-existing-roles.json](example-permission-set-existing-roles.json): you create the task roles and pass them as `execution_role_arn` and `task_role_arn`; the deployer then needs only `iam:PassRole` on them. The EC2 instance role and profile are always created by the module (`<service_name>-instance-*`).
@@ -120,9 +120,20 @@ Instances and tasks run on ARM64 (Graviton, `c6g.medium`) by default; for images
 - `spot = true` runs the Auto Scaling Group on EC2 Spot capacity (up to 90% cheaper); `spot_instance_types` widens the pool and `spot_on_demand_base` / `spot_on_demand_percentage` keep part of it On-Demand. ECS drains instances about to be reclaimed. By default every instance is Spot, so set `spot_on_demand_base = 1` to always keep one On-Demand instance.
 - Instances scale between `min_instances` and `max_instances` through the ECS capacity provider (`target_capacity`, `managed_termination_protection`, optional `warm_pool`); keep `task_max_count <= max_instances`, since each instance runs one task by default.
 - Tasks scale between `task_min_count` and `task_max_count` on imgproxy's `WorkersUtilization` metric (out above 80%, in below 50%). Terraform ignores later changes to the task count.
-- `enable_monitoring = true` adds an ADOT sidecar (OTLP on `localhost:4318`) exporting traces to X-Ray and metrics and logs to CloudWatch. It reserves 256Mi of task memory; replace its configuration with `otel_collector_config`.
-- `source_buckets` and `cache_bucket` (Pro) grant IAM permissions on existing buckets; the module does not create them. Set `IMGPROXY_S3_REGION` in `environment` when a bucket is outside the default region.
+- `enable_monitoring = true` adds an ADOT sidecar (OTLP on `localhost:4318`) exporting traces to X-Ray and metrics and logs to CloudWatch. It reserves 256Mi of task memory **and 256 CPU units**; replace its configuration with `otel_collector_config`. See [Sizing](#sizing).
+- `source_buckets` and `cache_bucket` (Pro) grant IAM permissions on existing buckets; the module does not create them. `cache_bucket` also sets `IMGPROXY_CACHE_USE=s3` and `IMGPROXY_CACHE_BUCKET`; entries in `environment` override them. Set `IMGPROXY_S3_REGION` in `environment` when a bucket is outside the default region.
 - `/health` is served on port 8080. Logs go to the CloudWatch group `/aws/ecs/<service_name>`, kept for `log_retention_days` (365 by default).
+
+### Sizing
+
+Each instance runs one task: the imgproxy container (`cpu`, `memory`) plus the OTEL sidecar when `enable_monitoring` is on. ECS gives a node 1024 CPU units per vCPU, so the task has to fit the instance type:
+
+| | CPU units | Memory |
+|---|---|---|
+| imgproxy | `cpu` × 1024 (default 1024) | `memory` (default 1024Mi) |
+| OTEL sidecar (`enable_monitoring`) | 256 | 256Mi |
+
+The default `c6g.medium` has 1 vCPU (1024 units), so it fits imgproxy alone but **not with monitoring**: 1024 + 256 > 1024. Use a larger `instance_type`, or lower `cpu` (for example `cpu = 0.5`, as in the [complete](examples/complete/) example). A task that does not fit is never placed and stays in `PROVISIONING`, so the plan fails instead and names the instance types that are too small. With `spot = true` every type in `spot_instance_types` is checked, because any of them can be launched. Memory is compared to the instance total only, since the OS takes a share of it.
 
 ### CloudFront
 
@@ -187,6 +198,7 @@ Cache keys follow your imgproxy configuration (`Accept` with format detection, c
 | [aws_launch_template.main](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/launch_template) | resource |
 | [aws_security_group.instances](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/security_group) | resource |
 | [aws_caller_identity.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/caller_identity) | data source |
+| [aws_ec2_instance_type.nodes](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/ec2_instance_type) | data source |
 | [aws_region.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/region) | data source |
 | [aws_ssm_parameter.bottlerocket_ami](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/ssm_parameter) | data source |
 
@@ -217,7 +229,7 @@ Cache keys follow your imgproxy configuration (`Accept` with format detection, c
 | cloudfront\_domains | Custom domain aliases for the CloudFront distribution. Requires cloudfront\_certificate\_arn. | `list(string)` | no |
 | cloudfront\_origin\_domain | Domain name CloudFront uses to reach the ALB over HTTPS, for example 'origin.example.com'. Create a DNS record for it that points at the ALB (see the alb\_dns\_name and alb\_zone\_id outputs) and cover it with a certificate in alb\_certificate\_arns. Required when enable\_cloudfront = true and alb\_certificate\_arns is set, because CloudFront validates the ALB certificate against this name. Must differ from cloudfront\_domains. | `string` | no |
 | cloudfront\_origin\_shield\_region | AWS region to enable CloudFront Origin Shield (e.g. "us-east-1"). Adds an extra caching tier between edge locations and the ALB, reducing origin load. When null, Origin Shield is disabled. | `string` | no |
-| cpu | vCPUs allocated to the imgproxy container (cpu × 1024 CPU units). Sets IMGPROXY\_WORKERS default. | `number` | no |
+| cpu | vCPUs allocated to the imgproxy container (cpu × 1024 CPU units). Sets IMGPROXY\_WORKERS default. With enable\_monitoring the OTEL sidecar takes another 256 CPU units, and the total must fit the instance type (1024 units per vCPU): a 1 vCPU instance such as the default c6g.medium needs cpu = 0.75 or less, or a larger instance\_type. The plan fails if it does not fit. | `number` | no |
 | cpu\_architecture | CPU architecture for the container and EC2 instances. ARM64 (Graviton: c6g/c7g/c8g) is recommended: lower cost, better throughput. Must match the instance type family and the image platform. | `string` | no |
 | create\_alb | Create an Application Load Balancer for the ECS service. | `bool` | no |
 | data\_volume\_size | Size in GiB of the encrypted Bottlerocket data volume (container images and ephemeral storage). | `number` | no |
@@ -228,13 +240,13 @@ Cache keys follow your imgproxy configuration (`Accept` with format detection, c
 | environment | Additional environment variables passed to imgproxy (e.g. IMGPROXY\_MAX\_SRC\_RESOLUTION). | `map(string)` | no |
 | execution\_role\_arn | ARN of an existing IAM role to use as the ECS task execution role. When null, a role is created with ECR pull and Secrets Manager access. | `string` | no |
 | insecure | Disable URL signature checks. When true, key and salt are not required. | `bool` | no |
-| instance\_type | EC2 instance type for ECS cluster nodes. | `string` | no |
+| instance\_type | EC2 instance type for ECS cluster nodes. imgproxy (cpu, memory) plus the OTEL sidecar when enabled must fit it: ECS gives a node 1024 CPU units per vCPU, so with enable\_monitoring and the default cpu = 1 use at least 2 vCPUs (e.g. c6g.large) or lower cpu. | `string` | no |
 | internal\_alb | Create an internal (non-internet-facing) ALB. Use for private deployments accessed via VPC only. | `bool` | no |
 | keys\_secret | Secrets Manager ARN for imgproxy signing keys (comma-separated hex-encoded values). Required when insecure = false. Generate: openssl rand -hex 64. Sets IMGPROXY\_KEY. | ```object({ arn = string version = optional(string, "") })``` | no |
 | log\_retention\_days | CloudWatch log group retention in days. | `number` | no |
 | managed\_termination\_protection | Enable ECS managed termination protection on ASG instances. When true, ECS prevents scale-in of instances that have running tasks. Disable for faster terraform destroy in dev/test environments. | `bool` | no |
 | max\_instances | Maximum number of EC2 instances in the Auto Scaling Group. | `number` | no |
-| memory | Memory limit for the imgproxy container. Accepts Mi or Gi suffix (e.g. '512Mi', '2Gi'). Must fit on the instance type together with the OTEL sidecar when enabled. | `string` | no |
+| memory | Memory limit for the imgproxy container. Accepts Mi or Gi suffix (e.g. '512Mi', '2Gi'). Must fit on the instance type together with the OTEL sidecar (256Mi) when enabled; the plan fails if it does not. | `string` | no |
 | min\_instances | Minimum number of EC2 instances in the Auto Scaling Group. | `number` | no |
 | otel\_collector\_config | OpenTelemetry Collector configuration YAML passed to the ADOT sidecar via AOT\_CONFIG\_CONTENT. When null, a default config exporting to X-Ray and CloudWatch is used. | `string` | no |
 | pro | Use imgproxy Pro (docker.imgproxy.pro) instead of the community image (ghcr.io) as the default repo. Has no effect when repo is set. | `bool` | no |

@@ -1,4 +1,12 @@
-mock_provider "aws" {}
+mock_provider "aws" {
+  # Node type used by the plans below: roomy enough for the task with the OTEL sidecar.
+  mock_data "aws_ec2_instance_type" {
+    defaults = {
+      default_vcpus = 2
+      memory_size   = 4096
+    }
+  }
+}
 
 variables {
   vpc_id     = "vpc-12345678"

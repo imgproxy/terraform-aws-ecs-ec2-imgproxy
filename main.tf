@@ -7,8 +7,17 @@ data "aws_ssm_parameter" "bottlerocket_ami" {
 }
 
 locals {
+  # Every instance type the Auto Scaling Group may launch: the primary type plus the Spot pool.
+  instance_types = distinct(concat([var.instance_type], var.spot ? var.spot_instance_types : []))
+
   # Image repository: `repo` when set, otherwise the default selected by `pro`
   image_repo = var.repo != null ? var.repo : (var.pro ? "docker.imgproxy.pro/imgproxy" : "ghcr.io/imgproxy/imgproxy")
+}
+
+# vCPU and memory of the node types, to check at plan time that the task fits (see the cluster preconditions).
+data "aws_ec2_instance_type" "nodes" {
+  for_each      = toset(local.instance_types)
+  instance_type = each.value
 }
 
 module "imgproxy_common" {
@@ -24,6 +33,8 @@ module "imgproxy_common" {
 
   secret_key_name   = "arn"
   storage_env_key   = "IMGPROXY_USE_S3"
+  cache_use         = "s3"
+  cache_bucket      = var.cache_bucket
   storage_enabled   = length(var.source_buckets) > 0
   enable_monitoring = var.enable_monitoring
   otel_service_name = var.service_name
@@ -55,8 +66,23 @@ locals {
     IMGPROXY_CLOUD_WATCH_REGION       = data.aws_region.current.name
   }
 
-  memory_mb     = endswith(var.memory, "Gi") ? tonumber(trimsuffix(var.memory, "Gi")) * 1024 : tonumber(trimsuffix(var.memory, "Mi"))
-  cpu_units     = var.cpu * 1024
+  memory_mb = endswith(var.memory, "Gi") ? tonumber(trimsuffix(var.memory, "Gi")) * 1024 : tonumber(trimsuffix(var.memory, "Mi"))
+  cpu_units = var.cpu * 1024
+
+  # The OTEL sidecar reserves a fixed share of the node next to the imgproxy container.
+  otel_cpu_units = 256
+  otel_memory_mb = 256
+  task_cpu_units = local.cpu_units + (var.enable_monitoring ? local.otel_cpu_units : 0)
+  task_memory_mb = local.memory_mb + (var.enable_monitoring ? local.otel_memory_mb : 0)
+
+  # ECS registers a node with 1024 CPU units per vCPU, so a task needing more than that never gets placed
+  # and stays in PROVISIONING. Memory is only checked against the instance total, because ECS registers a
+  # bit less than that (the OS reserves some).
+  undersized_instance_types = [
+    for t, d in data.aws_ec2_instance_type.nodes : t
+    if d.default_vcpus * 1024 < local.task_cpu_units || d.memory_size < local.task_memory_mb
+  ]
+
   desired_count = coalesce(var.desired_count, var.task_min_count)
 
   secret_arns = distinct(compact(concat(
@@ -169,8 +195,12 @@ resource "aws_ecs_cluster" "main" {
       error_message = "keys_secret and salts_secret are required when insecure = false."
     }
     precondition {
-      condition     = !var.enable_monitoring || local.memory_mb > 256
+      condition     = !var.enable_monitoring || local.memory_mb > local.otel_memory_mb
       error_message = "memory must be greater than 256Mi when enable_monitoring = true (256Mi is reserved for the OTEL sidecar)."
+    }
+    precondition {
+      condition     = length(local.undersized_instance_types) == 0
+      error_message = "The task does not fit on ${join(", ", local.undersized_instance_types)}: it needs ${local.task_cpu_units} CPU units and ${local.task_memory_mb} MiB (cpu = ${var.cpu} and memory = ${var.memory}${var.enable_monitoring ? ", plus ${local.otel_cpu_units} CPU units and ${local.otel_memory_mb} MiB for the OTEL sidecar" : ""}), and ECS gives a node 1024 CPU units per vCPU. Use a larger instance_type (or spot_instance_types) or lower cpu/memory, otherwise the task stays in PROVISIONING forever."
     }
     precondition {
       condition     = !var.enable_cloudfront || var.create_alb
@@ -474,8 +504,8 @@ resource "aws_ecs_task_definition" "main" {
       name      = "otel-collector"
       image     = "public.ecr.aws/aws-observability/aws-otel-collector:v0.44.0"
       essential = false
-      cpu       = 256
-      memory    = 256
+      cpu       = local.otel_cpu_units
+      memory    = local.otel_memory_mb
 
       environment = var.otel_collector_config != null ? [{
         name  = "AOT_CONFIG_CONTENT"

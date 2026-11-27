@@ -127,7 +127,7 @@ variable "spot" {
 variable "instance_type" {
   type        = string
   default     = "c6g.medium"
-  description = "EC2 instance type for ECS cluster nodes."
+  description = "EC2 instance type for ECS cluster nodes. imgproxy (cpu, memory) plus the OTEL sidecar when enabled must fit it: ECS gives a node 1024 CPU units per vCPU, so with enable_monitoring and the default cpu = 1 use at least 2 vCPUs (e.g. c6g.large) or lower cpu."
 }
 
 variable "spot_instance_types" {
@@ -167,7 +167,7 @@ variable "data_volume_size" {
 variable "cpu" {
   type        = number
   default     = 1
-  description = "vCPUs allocated to the imgproxy container (cpu × 1024 CPU units). Sets IMGPROXY_WORKERS default."
+  description = "vCPUs allocated to the imgproxy container (cpu × 1024 CPU units). Sets IMGPROXY_WORKERS default. With enable_monitoring the OTEL sidecar takes another 256 CPU units, and the total must fit the instance type (1024 units per vCPU): a 1 vCPU instance such as the default c6g.medium needs cpu = 0.75 or less, or a larger instance_type. The plan fails if it does not fit."
 
   validation {
     condition     = var.cpu > 0
@@ -178,7 +178,7 @@ variable "cpu" {
 variable "memory" {
   type        = string
   default     = "1024Mi"
-  description = "Memory limit for the imgproxy container. Accepts Mi or Gi suffix (e.g. '512Mi', '2Gi'). Must fit on the instance type together with the OTEL sidecar when enabled."
+  description = "Memory limit for the imgproxy container. Accepts Mi or Gi suffix (e.g. '512Mi', '2Gi'). Must fit on the instance type together with the OTEL sidecar (256Mi) when enabled; the plan fails if it does not."
 
   validation {
     condition     = can(regex("^[0-9]+(Mi|Gi)$", var.memory))

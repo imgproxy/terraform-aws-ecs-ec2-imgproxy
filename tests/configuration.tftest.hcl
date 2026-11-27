@@ -1,4 +1,12 @@
-mock_provider "aws" {}
+mock_provider "aws" {
+  # Node type used by the plans below: roomy enough for the task with the OTEL sidecar.
+  mock_data "aws_ec2_instance_type" {
+    defaults = {
+      default_vcpus = 2
+      memory_size   = 4096
+    }
+  }
+}
 
 variables {
   vpc_id     = "vpc-12345678"
@@ -68,6 +76,34 @@ run "source_buckets_enables_use_s3_env" {
       if e.name == "IMGPROXY_USE_S3" && e.value == "true"
     ]) == 1
     error_message = "IMGPROXY_USE_S3 must be set when source_buckets is non-empty"
+  }
+}
+
+run "cache_bucket_sets_cache_env" {
+  command = plan
+
+  variables {
+    cache_bucket = "my-imgproxy-cache"
+  }
+
+  assert {
+    condition = length([
+      for e in jsondecode(aws_ecs_task_definition.main.container_definitions)[0].environment : e
+      if(e.name == "IMGPROXY_CACHE_USE" && e.value == "s3") || (e.name == "IMGPROXY_CACHE_BUCKET" && e.value == "my-imgproxy-cache")
+    ]) == 2
+    error_message = "cache_bucket must set IMGPROXY_CACHE_USE and IMGPROXY_CACHE_BUCKET"
+  }
+}
+
+run "no_cache_env_without_cache_bucket" {
+  command = plan
+
+  assert {
+    condition = length([
+      for e in jsondecode(aws_ecs_task_definition.main.container_definitions)[0].environment : e
+      if e.name == "IMGPROXY_CACHE_USE" || e.name == "IMGPROXY_CACHE_BUCKET"
+    ]) == 0
+    error_message = "Cache env vars must not be set without cache_bucket"
   }
 }
 
